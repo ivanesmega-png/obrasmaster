@@ -1,0 +1,567 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>OBRASMASTER | Gestión de Datos</title>
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <style>
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-track { background: #f1f5f9; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+        .animate-in { animation: fadeIn 0.3s ease-out; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+    </style>
+</head>
+<body class="bg-[#f8fafc] text-slate-900 font-sans antialiased">
+    <div id="root"></div>
+
+    <script type="text/babel" data-type="module">
+        import React, { useState, useEffect, useMemo, useCallback, useRef } from 'https://esm.sh/react@18.2.0';
+        import { createRoot } from 'https://esm.sh/react-dom@18.2.0/client';
+        
+        // Iconos
+        import { 
+            Plus, Trash2, CheckCircle, Clock, Calculator, FileText, Save, X, 
+            Calendar, Download, LayoutDashboard, DollarSign, TrendingUp, 
+            Receipt, CheckCircle2, FileCode, FileDown, UploadCloud, ShieldAlert, 
+            Lock, Search, Briefcase, Paperclip, CalendarDays, Check, XCircle, FileSpreadsheet,
+            Loader2, Database, Upload, PenLine, Filter
+        } from 'https://esm.sh/lucide-react@0.303.0';
+
+        // --- SISTEMA DE BASE DE DATOS LOCAL ---
+        const LOCAL_DB = {
+            get: (key) => JSON.parse(localStorage.getItem(key) || "[]"),
+            set: (key, data) => localStorage.setItem(key, JSON.stringify(data)),
+            add: (collection, item) => {
+                const data = LOCAL_DB.get(collection);
+                const newItem = { ...item, id: 'LOC_' + Date.now() + Math.random().toString(36).substr(2, 9) };
+                data.push(newItem);
+                LOCAL_DB.set(collection, data);
+                return data; 
+            },
+            update: (collection, id, updates) => {
+                const data = LOCAL_DB.get(collection);
+                const index = data.findIndex(i => i.id === id);
+                if (index !== -1) {
+                    data[index] = { ...data[index], ...updates };
+                    LOCAL_DB.set(collection, data);
+                }
+                return data;
+            },
+            delete: (collection, id) => {
+                const data = LOCAL_DB.get(collection);
+                const newData = data.filter(i => i.id !== id);
+                LOCAL_DB.set(collection, newData);
+                return newData;
+            },
+            fullExport: () => {
+                return JSON.stringify({
+                    obras_proyectos: LOCAL_DB.get('obras_proyectos'),
+                    obras_estimaciones: LOCAL_DB.get('obras_estimaciones')
+                });
+            },
+            fullImport: (jsonString) => {
+                try {
+                    const data = JSON.parse(jsonString);
+                    if(data.obras_proyectos) localStorage.setItem('obras_proyectos', JSON.stringify(data.obras_proyectos));
+                    if(data.obras_estimaciones) localStorage.setItem('obras_estimaciones', JSON.stringify(data.obras_estimaciones));
+                    return true;
+                } catch (e) {
+                    return false;
+                }
+            }
+        };
+
+        function App() {
+            // Estados de Datos
+            const [proyectos, setProyectos] = useState([]);
+            const [estimaciones, setEstimaciones] = useState([]);
+            const [loading, setLoading] = useState(true);
+            const fileInputRef = useRef(null); 
+            
+            // UI States
+            const [showMainModal, setShowMainModal] = useState(false);
+            const [showEstModal, setShowEstModal] = useState(false);
+            const [selectedId, setSelectedId] = useState(null);
+            const [activeProj, setActiveProj] = useState(null);
+            const [confirmOvercharge, setConfirmOvercharge] = useState(false);
+            const [hideEntregadas, setHideEntregadas] = useState(false);
+            const [searchTerm, setSearchTerm] = useState('');
+            const [salesTarget, setSalesTarget] = useState(1500000); 
+
+            // Formularios
+            const [formData, setFormData] = useState({
+                folio: '', licitacion: '', cliente: '', planta: '', elaborador: '', responsableObra: '',
+                descripcion: '', estatus: 'ASIGNADO', dificultad: 'MEDIA', montoCotizado: 0, pedidoInterno: '',
+                fechaAsignacion: new Date().toISOString().split('T')[0], fechaInicio: '', fechaTermino: '',
+                docCotizacion: '', docCotizacionUrl: '', docPlanos: '', docPlanosUrl: '',
+            });
+
+            const [estData, setEstData] = useState({
+                numero: 1, monto: 0, factura: '', docFactura: '', docFacturaUrl: '',
+                estatusPago: 'NO PAGADA', fecha: new Date().toISOString().split('T')[0], notas: ''
+            });
+
+            // Filtros
+            const [filterYear, setFilterYear] = useState(new Date().getFullYear().toString());
+            const [filterMonth, setFilterMonth] = useState((new Date().getMonth() + 1).toString());
+            const [dateFilterType, setDateFilterType] = useState('termino'); 
+            const [filterElaborador, setFilterElaborador] = useState('ALL');
+            const [filterStatus, setFilterStatus] = useState('ALL'); // NUEVO FILTRO STATUS
+
+            // CARGA INICIAL
+            const loadData = () => {
+                setProyectos(LOCAL_DB.get('obras_proyectos'));
+                setEstimaciones(LOCAL_DB.get('obras_estimaciones'));
+            };
+
+            useEffect(() => {
+                setTimeout(() => {
+                    loadData();
+                    setLoading(false);
+                }, 500);
+            }, []);
+
+            // Lista única de elaboradores
+            const elaboradoresList = useMemo(() => {
+                const list = proyectos.map(p => p.elaborador).filter(e => e && e.trim() !== "");
+                return [...new Set(list)].sort();
+            }, [proyectos]);
+
+            // FUNCIONES DE RESPALDO
+            const handleBackup = () => {
+                const dataStr = LOCAL_DB.fullExport();
+                const blob = new Blob([dataStr], { type: "application/json" });
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = `RESPALDO_OBRAS_${new Date().toISOString().slice(0,10)}.json`;
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                alert("✅ Archivo de base de datos descargado.");
+            };
+
+            const handleRestoreClick = () => {
+                if(confirm("⚠️ ATENCIÓN: Se reemplazarán los datos actuales. ¿Continuar?")) {
+                    fileInputRef.current.click();
+                }
+            };
+
+            const handleRestoreFile = (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = (event) => {
+                    const success = LOCAL_DB.fullImport(event.target.result);
+                    if(success) {
+                        loadData();
+                        alert("✅ Base de datos restaurada correctamente.");
+                    } else {
+                        alert("❌ Error: Archivo no válido.");
+                    }
+                };
+                reader.readAsText(file);
+                e.target.value = '';
+            };
+
+            // LÓGICA AUTOMÁTICA
+            const getNextFolio = useCallback(() => {
+                const folios = proyectos.map(p => p.folio).filter(f => f && f.startsWith('C'));
+                if (folios.length === 0) return 'C00001';
+                const nums = folios.map(f => parseInt(f.substring(1))).filter(n => !isNaN(n));
+                const max = nums.length > 0 ? Math.max(...nums) : 0;
+                return `C${String(max + 1).padStart(5, '0')}`;
+            }, [proyectos]);
+
+            const generateOrderNumber = (clientName) => {
+                if (!clientName || clientName.length < 3) return '';
+                const prefix = clientName.substring(0, 3).toUpperCase();
+                const orders = proyectos.map(p => p.pedidoInterno).filter(o => o && o.startsWith(prefix));
+                const maxNum = orders.reduce((max, o) => {
+                    const num = parseInt(o.substring(3));
+                    return !isNaN(num) && num > max ? num : max;
+                }, 0);
+                return `${prefix}${String(maxNum + 1).padStart(3, '0')}`;
+            };
+
+            const handleStatusChange = (e) => {
+                const newStatus = e.target.value;
+                let updatedData = { ...formData, estatus: newStatus };
+                if (newStatus === 'GANADO/PEDIDO' && !formData.pedidoInterno) {
+                    if (formData.cliente) {
+                        updatedData.pedidoInterno = generateOrderNumber(formData.cliente);
+                    } else {
+                        alert("Ingrese cliente primero para sugerir Pedido Interno.");
+                    }
+                }
+                setFormData(updatedData);
+            };
+
+            // INTELIGENCIA FINANCIERA
+            const financialStats = useMemo(() => {
+                const stats = {};
+                proyectos.forEach(p => {
+                    const rel = estimaciones.filter(e => e.quoteId === p.id);
+                    const facturado = rel.reduce((a, c) => a + Number(c.monto || 0), 0);
+                    const pagado = rel.filter(e => e.estatusPago === 'PAGADA').reduce((a, c) => a + Number(c.monto || 0), 0);
+                    const monto = Number(p.montoCotizado || 0);
+                    stats[p.id] = {
+                        totalFacturado: facturado, totalPagado: pagado,
+                        saldo: monto - facturado, isOvercharged: (monto - facturado) < 0,
+                        avance: monto > 0 ? (facturado / monto) * 100 : 0,
+                        conteo: rel.length, pendientes: rel.filter(e => e.estatusPago !== 'PAGADA').length
+                    };
+                });
+                return stats;
+            }, [proyectos, estimaciones]);
+
+            const getStats = (id) => financialStats[id] || { totalFacturado: 0, totalPagado: 0, saldo: 0, avance: 0, conteo: 0, pendientes: 0 };
+
+            const filteredProjs = useMemo(() => {
+                return proyectos.filter(p => {
+                    let date = dateFilterType === 'termino' ? p.fechaTermino : (p.fechaInicio || p.fechaAsignacion);
+                    if (!date) return false;
+                    const [y, m] = date.split('-');
+                    const matchY = y === filterYear;
+                    const matchM = filterMonth === 'ALL' || parseInt(m).toString() === filterMonth;
+                    const matchS = !searchTerm || JSON.stringify(p).toLowerCase().includes(searchTerm.toLowerCase());
+                    const matchV = !hideEntregadas || p.estatus !== 'ENTREGADA';
+                    const matchElab = filterElaborador === 'ALL' || p.elaborador === filterElaborador;
+                    const matchStatus = filterStatus === 'ALL' || p.estatus === filterStatus; // NUEVO
+                    return matchY && matchM && matchS && matchV && matchElab && matchStatus;
+                }).sort((a, b) => new Date(b.fechaTermino || 0) - new Date(a.fechaTermino || 0));
+            }, [proyectos, filterYear, filterMonth, searchTerm, hideEntregadas, dateFilterType, filterElaborador, filterStatus]);
+
+            const kpis = useMemo(() => {
+                const won = filteredProjs.filter(p => p.estatus === 'GANADO/PEDIDO' || p.estatus === 'ENTREGADA');
+                const wonAmount = won.reduce((acc, curr) => acc + Number(curr.montoCotizado || 0), 0);
+                const totalFacturadoFiltro = filteredProjs.reduce((acc, curr) => acc + getStats(curr.id).totalFacturado, 0);
+                return {
+                    total: filteredProjs.length,
+                    wonAmount,
+                    targetProgress: salesTarget > 0 ? (wonAmount / salesTarget) * 100 : 0,
+                    totalFacturadoFiltro
+                };
+            }, [filteredProjs, salesTarget, financialStats]);
+
+            const statusCounts = useMemo(() => {
+                const counts = { 'ASIGNADO': 0, 'EN PROCESO': 0, 'GANADO/PEDIDO': 0, 'ENTREGADA': 0 };
+                filteredProjs.forEach(p => { const s = p.estatus || 'ASIGNADO'; if(counts[s] !== undefined) counts[s]++; });
+                return counts;
+            }, [filteredProjs]);
+
+            // MANEJO DE ARCHIVOS
+            const handleFileUpload = (e, field, type) => {
+                const file = e.target.files[0];
+                if (file) {
+                    if (file.size > 500000) { 
+                        alert("⚠️ Archivo muy grande.");
+                        if (type === 'project') setFormData(prev => ({ ...prev, [field]: file.name, [field + 'Url']: '' }));
+                        else setEstData(prev => ({ ...prev, [field]: file.name, [field + 'Url']: '' }));
+                        return;
+                    }
+                    const reader = new FileReader();
+                    reader.onloadend = () => {
+                        if (type === 'project') setFormData(prev => ({ ...prev, [field]: file.name, [field + 'Url']: reader.result }));
+                        else setEstData(prev => ({ ...prev, [field]: file.name, [field + 'Url']: reader.result }));
+                    };
+                    reader.readAsDataURL(file);
+                }
+            };
+
+            const downloadFile = (name, url) => {
+                if(!url) return alert("Sin archivo disponible.");
+                const a = document.createElement("a"); a.href = url; a.download = name; a.click();
+            };
+
+            const exportToCSV = () => {
+                if (filteredProjs.length === 0) return alert("No hay datos.");
+                const headers = ["Folio", "Cliente", "Elaborador", "Descripcion", "Estatus", "Monto Contratado", "Total Facturado", "Saldo Pendiente", "Avance %", "F. Inicio", "F. Termino"];
+                const rows = filteredProjs.map(p => {
+                    const s = getStats(p.id);
+                    const cleanDesc = (p.descripcion || '').replace(/(\r\n|\n|\r)/gm, " ").replace(/"/g, '""');
+                    return [p.folio, `"${p.cliente}"`, p.elaborador, `"${cleanDesc}"`, p.estatus, p.montoCotizado, s.totalFacturado, s.saldo, s.avance.toFixed(2), p.fechaInicio, p.fechaTermino];
+                });
+                const csvContent = [headers.join(","), ...rows.map(row => row.join(","))].join("\n");
+                const blob = new Blob([`\uFEFF${csvContent}`], { type: 'text/csv;charset=utf-8;' });
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement("a"); link.href = url; link.download = `ObrasMaster_Reporte.csv`;
+                document.body.appendChild(link); link.click(); document.body.removeChild(link);
+            };
+
+            // CRUD
+            const handleSaveProject = (e) => {
+                e.preventDefault();
+                if (selectedId) {
+                    const updated = LOCAL_DB.update('obras_proyectos', selectedId, formData);
+                    setProyectos(updated);
+                } else {
+                    const updated = LOCAL_DB.add('obras_proyectos', { ...formData, folio: formData.folio || getNextFolio(), createdAt: new Date().toISOString() });
+                    setProyectos(updated);
+                }
+                resetForm();
+            };
+
+            const handleDeleteProject = (id) => {
+                if(confirm("¿Eliminar expediente?")){
+                    const updated = LOCAL_DB.delete('obras_proyectos', id);
+                    setProyectos(updated);
+                }
+            };
+
+            const handleSaveEst = (e) => {
+                e.preventDefault();
+                const s = getStats(activeProj.id);
+                if (Number(estData.monto) > s.saldo && !confirmOvercharge) return setConfirmOvercharge(true);
+                const updated = LOCAL_DB.add('obras_estimaciones', { ...estData, quoteId: activeProj.id, createdAt: new Date().toISOString() });
+                setEstimaciones(updated);
+                setEstData({ ...estData, numero: s.conteo + 2, monto: 0, factura: '', docFactura: '', docFacturaUrl: '' });
+                setConfirmOvercharge(false);
+            };
+
+            const handleUpdateEstStatus = (est) => {
+                const newStatus = est.estatusPago === 'PAGADA' ? 'NO PAGADA' : 'PAGADA';
+                const updated = LOCAL_DB.update('obras_estimaciones', est.id, { estatusPago: newStatus });
+                setEstimaciones(updated);
+            };
+
+            const handleDeleteEst = (id) => {
+                if(confirm("¿Eliminar estimación?")){
+                    const updated = LOCAL_DB.delete('obras_estimaciones', id);
+                    setEstimaciones(updated);
+                }
+            };
+
+            const resetForm = () => {
+                setFormData({ folio: getNextFolio(), licitacion: '', cliente: '', planta: '', elaborador: '', responsableObra: '', descripcion: '', estatus: 'ASIGNADO', dificultad: 'MEDIA', montoCotizado: 0, pedidoInterno: '', fechaAsignacion: new Date().toISOString().split('T')[0], fechaInicio: '', fechaTermino: '', docCotizacion: '', docCotizacionUrl: '', docPlanos: '', docPlanosUrl: '' });
+                setSelectedId(null); setShowMainModal(false);
+            };
+
+            if (loading) return <div className="h-screen flex items-center justify-center bg-slate-950 text-white font-black animate-pulse tracking-widest">INICIANDO...</div>;
+
+            return (
+                <div className="min-h-screen bg-[#f8fafc] p-4 md:p-8 text-left">
+                    <input type="file" ref={fileInputRef} className="hidden" accept=".json" onChange={handleRestoreFile} />
+
+                    {/* HEADER */}
+                    <header className="max-w-7xl mx-auto mb-10 flex flex-col xl:flex-row justify-between items-center gap-6 bg-white p-8 rounded-[3rem] shadow-xl border border-slate-100">
+                        <div className="flex items-center gap-5 w-full md:w-auto">
+                            <div className="bg-blue-600 p-5 rounded-[2.2rem] text-white shadow-lg rotate-3"><LayoutDashboard size={32} /></div>
+                            <div>
+                                <h1 className="text-3xl font-black tracking-tighter uppercase text-slate-900 leading-none">Master Ledger</h1>
+                                <p className="text-[10px] font-bold text-blue-500 uppercase tracking-[0.4em] mt-2 flex items-center gap-2"><ShieldAlert size={12} /> Datos en Navegador</p>
+                            </div>
+                        </div>
+                        
+                        <div className="flex flex-wrap md:flex-nowrap items-center gap-3 w-full md:w-auto justify-center">
+                            <div className="flex gap-2 mr-4 bg-slate-100 p-1.5 rounded-2xl">
+                                <button onClick={handleBackup} className="px-4 py-3 bg-white hover:bg-slate-200 text-slate-600 rounded-xl text-[10px] font-black uppercase flex items-center gap-2 shadow-sm transition-all"><Database size={14} className="text-blue-600"/> Respaldar</button>
+                                <button onClick={handleRestoreClick} className="px-4 py-3 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-[10px] font-black uppercase flex items-center gap-2 shadow-sm transition-all"><Upload size={14}/> Restaurar</button>
+                            </div>
+                            <div className="relative group w-full md:w-auto"><Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} /><input type="text" placeholder="Buscar..." value={searchTerm} onChange={e => setSearchTerm(e.target.value)} className="w-full md:w-48 pl-12 pr-6 py-4 bg-slate-50 border border-slate-200 rounded-2xl text-xs font-bold outline-none focus:ring-2 ring-blue-500/20"/></div>
+                            <button onClick={exportToCSV} className="bg-emerald-600 text-white px-6 py-4 rounded-2xl font-black text-xs hover:scale-105 transition-all shadow-xl uppercase flex items-center gap-2"><FileSpreadsheet size={18}/></button>
+                            <button onClick={() => { resetForm(); setShowMainModal(true); }} className="bg-slate-900 text-white px-8 py-4 rounded-2xl font-black text-xs hover:scale-105 transition-all shadow-xl uppercase flex items-center gap-2"><Plus size={18} /> Nueva</button>
+                        </div>
+                    </header>
+
+                    {/* KPI CARDS */}
+                    <section className="max-w-7xl mx-auto mb-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
+                        <div className="bg-white p-7 rounded-[2.5rem] shadow-sm border border-slate-100 flex flex-col justify-between">
+                            <div className="flex justify-between items-start mb-4"><div className="p-3 bg-blue-50 text-blue-600 rounded-2xl"><FileText size={20}/></div><span className="text-[9px] font-black bg-blue-100 text-blue-700 px-3 py-1 rounded-full uppercase">Volumen</span></div>
+                            <div><p className="text-[11px] font-bold text-slate-400 uppercase tracking-widest mb-1">Total Obras</p><h4 className="text-4xl font-black tracking-tighter text-slate-900">{kpis.total}</h4></div>
+                        </div>
+                        <div className="bg-white p-7 rounded-[2.5rem] shadow-sm border border-slate-100 flex flex-col justify-between">
+                            <div className="flex justify-between items-start mb-4"><div className="p-3 bg-emerald-50 text-emerald-600 rounded-2xl"><CheckCircle2 size={20}/></div><span className="text-[9px] font-black bg-emerald-100 text-emerald-700 px-3 py-1 rounded-full uppercase">Ganadas</span></div>
+                            <div><p className="text-[11px] font-bold text-slate-400 uppercase tracking-widest mb-1">Monto Ganado</p><h4 className="text-2xl font-black tracking-tighter text-emerald-600">${kpis.wonAmount.toLocaleString()}</h4></div>
+                        </div>
+                        <div className="bg-slate-900 p-7 rounded-[2.5rem] shadow-xl text-white flex flex-col justify-between relative overflow-hidden">
+                            <div className="relative z-10 flex justify-between items-start mb-4"><div className="p-3 bg-white/10 text-blue-400 rounded-2xl"><TrendingUp size={20}/></div><div className="flex flex-col items-end"><span className="text-[9px] font-black text-blue-400 uppercase mb-1">Meta</span><input type="number" value={salesTarget} onChange={e => setSalesTarget(Number(e.target.value))} className="bg-transparent text-right font-black text-xs outline-none w-24 border-b border-white/20 text-white"/></div></div>
+                            <div className="relative z-10"><h4 className="text-2xl font-black tracking-tighter mb-2 text-white">${kpis.wonAmount.toLocaleString()}</h4><div className="h-2 bg-white/10 rounded-full overflow-hidden"><div className="h-full bg-blue-500 transition-all duration-1000" style={{ width: `${Math.min(100, kpis.targetProgress)}%` }}></div></div><p className="text-[9px] font-bold text-blue-400 mt-2 uppercase">{kpis.targetProgress.toFixed(1)}%</p></div>
+                        </div>
+                        <div className="bg-white p-7 rounded-[2.5rem] shadow-sm border border-slate-100 flex flex-col justify-between">
+                            <div className="flex justify-between items-start mb-4"><div className="p-3 bg-blue-50 text-blue-600 rounded-2xl"><DollarSign size={20}/></div><span className="text-[9px] font-black bg-blue-100 text-blue-700 px-3 py-1 rounded-full uppercase">Caja</span></div>
+                            <div><p className="text-[11px] font-bold text-slate-400 uppercase tracking-widest mb-1">Cobrado</p><h4 className="text-4xl font-black tracking-tighter text-blue-600">${kpis.totalFacturadoFiltro.toLocaleString()}</h4></div>
+                        </div>
+                    </section>
+
+                    {/* TABLA PRINCIPAL CON FILTROS */}
+                    <section className="max-w-7xl mx-auto bg-white rounded-[3rem] shadow-sm border border-slate-100 overflow-hidden">
+                        <div className="p-8 border-b border-slate-50 flex flex-wrap justify-between items-center gap-6">
+                            <div className="flex flex-col md:flex-row items-center gap-4">
+                                <div className="bg-slate-50 p-1.5 rounded-2xl flex items-center border border-slate-200">
+                                    <button onClick={() => setDateFilterType('inicio')} className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase transition-all flex items-center gap-2 ${dateFilterType === 'inicio' ? 'bg-white text-blue-600 shadow-md' : 'text-slate-400'}`}><CalendarDays size={14}/> F. Inicio</button>
+                                    <button onClick={() => setDateFilterType('termino')} className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase transition-all flex items-center gap-2 ${dateFilterType === 'termino' ? 'bg-white text-emerald-600 shadow-md' : 'text-slate-400'}`}><CheckCircle size={14}/> F. Término</button>
+                                </div>
+                                <div className="flex flex-wrap gap-3">
+                                    <select value={filterYear} onChange={e => setFilterYear(e.target.value)} className="bg-slate-50 px-5 py-3 rounded-2xl font-black text-xs border border-slate-200 text-slate-800 outline-none">
+                                        {[2024, 2025, 2026, 2027].map(y => <option key={y} value={y}>{y}</option>)}
+                                    </select>
+                                    <select value={filterMonth} onChange={e => setFilterMonth(e.target.value)} className="bg-slate-50 px-5 py-3 rounded-2xl font-black text-xs border border-slate-200 text-slate-800 uppercase outline-none">
+                                        <option value="ALL">Meses</option>
+                                        {['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'].map((m, i) => (<option key={m} value={(i+1).toString()}>{m.toUpperCase()}</option>))}
+                                    </select>
+                                    
+                                    {/* FILTRO ELABORADOR */}
+                                    <select value={filterElaborador} onChange={e => setFilterElaborador(e.target.value)} className="bg-slate-50 px-5 py-3 rounded-2xl font-black text-xs border border-slate-200 text-slate-800 uppercase outline-none focus:ring-2 ring-blue-500/20">
+                                        <option value="ALL">Elaboradores</option>
+                                        {elaboradoresList.map(elab => (<option key={elab} value={elab}>{elab}</option>))}
+                                    </select>
+
+                                    {/* NUEVO: FILTRO STATUS */}
+                                    <select value={filterStatus} onChange={e => setFilterStatus(e.target.value)} className="bg-slate-50 px-5 py-3 rounded-2xl font-black text-xs border border-slate-200 text-slate-800 uppercase outline-none focus:ring-2 ring-emerald-500/20">
+                                        <option value="ALL">Todos los Estatus</option>
+                                        <option value="ASIGNADO">ASIGNADO</option>
+                                        <option value="EN PROCESO">EN PROCESO</option>
+                                        <option value="GANADO/PEDIDO">GANADO/PEDIDO</option>
+                                        <option value="ENTREGADA">ENTREGADA</option>
+                                    </select>
+                                </div>
+                                <button onClick={() => setHideEntregadas(!hideEntregadas)} className={`px-5 py-3 rounded-2xl text-[10px] font-black uppercase transition-all border shadow-sm ${hideEntregadas ? 'bg-amber-50 text-amber-600 border-amber-200' : 'bg-white text-slate-400 border-slate-200'}`}>{hideEntregadas ? 'Ocultando Entregadas' : 'Ver Todas'}</button>
+                            </div>
+                        </div>
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-left border-collapse">
+                                <thead><tr className="bg-slate-50/50 text-[10px] font-black text-slate-400 uppercase tracking-[0.2em]"><th className="px-8 py-6">Expediente / Elaborador</th><th className="px-6 py-6">Programación</th><th className="px-6 py-6 text-center">Docs</th><th className="px-6 py-6 text-center">Avance</th><th className="px-6 py-6 text-right">Contratado</th><th className="px-8 py-6 text-right">Acciones</th></tr></thead>
+                                <tbody className="divide-y divide-slate-50">
+                                    {filteredProjs.length > 0 ? filteredProjs.map(p => {
+                                        const s = getStats(p.id);
+                                        const isEntregada = p.estatus === 'ENTREGADA';
+                                        return (
+                                            <tr key={p.id} className={`transition-all group ${isEntregada ? 'bg-emerald-50/40 border-l-4 border-emerald-400' : 'hover:bg-slate-50/50 border-l-4 border-transparent'}`}>
+                                                <td className="px-8 py-6">
+                                                    <div className="flex items-start gap-4">
+                                                        <div className={`mt-1.5 w-2.5 h-2.5 rounded-full flex-shrink-0 ${p.pedidoInterno ? 'bg-emerald-500' : 'bg-amber-400 animate-pulse'}`}></div>
+                                                        <div>
+                                                            <div className="font-black text-slate-900 group-hover:text-blue-600 transition-colors uppercase leading-none flex items-center gap-2">{p.folio}{isEntregada && <span className="text-[7px] bg-emerald-200 text-emerald-800 px-1.5 py-0.5 rounded tracking-widest">ENTREGADA</span>}</div>
+                                                            <div className="text-[10px] text-blue-500 font-bold mt-1 uppercase">{p.cliente}</div>
+                                                            <div className="text-[9px] text-slate-400 mt-1 uppercase font-black flex items-center gap-1"><Calculator size={10}/> {p.elaborador || '--'}</div>
+                                                        </div>
+                                                    </div>
+                                                </td>
+                                                <td className="px-6 py-6">
+                                                    <div className="flex flex-col gap-1 text-[10px] font-bold text-slate-600">
+                                                        <span className={`flex items-center gap-2 ${dateFilterType === 'inicio' ? 'text-blue-600' : 'text-slate-400'}`}><Calendar size={12}/> {p.fechaInicio || '--'}</span>
+                                                        <span className={`flex items-center gap-2 ${dateFilterType === 'termino' ? 'text-emerald-600' : 'text-slate-400'}`}><Clock size={12}/> {p.fechaTermino || '--'}</span>
+                                                    </div>
+                                                </td>
+                                                <td className="px-6 py-6 text-center">
+                                                    <div className="flex justify-center gap-2">
+                                                        {p.docCotizacion && <div className="p-1.5 bg-blue-50 text-blue-500 rounded-lg"><Paperclip size={14}/></div>}
+                                                        {p.docPlanos && <div className="p-1.5 bg-amber-50 text-amber-500 rounded-lg"><FileCode size={14}/></div>}
+                                                    </div>
+                                                </td>
+                                                <td className="px-6 py-6 text-center">
+                                                    <div className="flex flex-col items-center gap-1.5">
+                                                        <span className="text-[11px] font-black">{s.avance.toFixed(0)}%</span>
+                                                        <div className="w-16 h-1.5 bg-slate-100 rounded-full overflow-hidden"><div className="h-full bg-emerald-500" style={{ width: `${Math.min(100, s.avance)}%` }}></div></div>
+                                                    </div>
+                                                </td>
+                                                <td className="px-6 py-6 text-right font-black font-mono text-slate-900">${Number(p.montoCotizado || 0).toLocaleString()}</td>
+                                                <td className="px-8 py-6 text-right">
+                                                    <div className="flex justify-end items-center gap-2">
+                                                        {p.pedidoInterno ? 
+                                                            <button onClick={() => { setActiveProj(p); setShowEstModal(true); setEstData({...estData, numero: s.conteo + 1}); }} className="bg-blue-600 text-white p-2.5 rounded-xl"><DollarSign size={16}/></button> : 
+                                                            <div className="p-2.5 bg-slate-100 text-slate-300 rounded-xl cursor-not-allowed"><Lock size={16}/></div>
+                                                        }
+                                                        <button onClick={() => { setFormData(p); setSelectedId(p.id); setShowMainModal(true); }} className="p-2.5 bg-slate-50 text-slate-500 rounded-xl border border-slate-200"><FileText size={16}/></button>
+                                                        <button onClick={() => handleDeleteProject(p.id)} className="p-2.5 text-slate-300 hover:text-red-500"><Trash2 size={16}/></button>
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        );
+                                    }) : (<tr><td colSpan="6" className="px-8 py-20 text-center text-slate-400 font-bold uppercase">No hay resultados.</td></tr>)}
+                                </tbody>
+                            </table>
+                        </div>
+                    </section>
+
+                    {/* MODAL OBRA */}
+                    {showMainModal && (
+                        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-md flex items-center justify-center p-4 z-50">
+                            <div className="bg-white rounded-[3.5rem] shadow-2xl w-full max-w-5xl max-h-[90vh] overflow-hidden flex flex-col animate-in zoom-in duration-300">
+                                <div className="p-10 border-b border-slate-100 flex justify-between items-center bg-slate-50/50">
+                                    <div>
+                                        <h2 className="text-2xl font-black uppercase tracking-tight flex items-center gap-3"><Briefcase className="text-blue-600" /> {selectedId ? 'Actualizar' : 'Apertura'}</h2>
+                                    </div>
+                                    <button onClick={resetForm} className="p-3 hover:bg-slate-200 rounded-full text-slate-500"><X size={24}/></button>
+                                </div>
+                                <form onSubmit={handleSaveProject} className="p-10 overflow-y-auto grid grid-cols-1 md:grid-cols-3 gap-6">
+                                    <div className="md:col-span-3 space-y-4">
+                                        <label className="text-[11px] font-black text-slate-400 uppercase tracking-widest">Descripción</label>
+                                        <textarea required value={formData.descripcion} onChange={e => setFormData({...formData, descripcion: e.target.value})} className="w-full p-6 bg-slate-50 border border-slate-200 rounded-3xl font-bold text-sm outline-none focus:ring-2 ring-blue-500/20" rows="2"></textarea>
+                                    </div>
+                                    <div className="space-y-2"><label className="text-[11px] font-black text-slate-400 uppercase">Folio</label><input value={formData.folio} onChange={e => setFormData({...formData, folio: e.target.value})} className="w-full p-4 bg-white border border-slate-200 font-black font-mono rounded-2xl outline-none"/></div>
+                                    <div className="space-y-2"><label className="text-[11px] font-black text-slate-400 uppercase">Cliente</label><input required value={formData.cliente} onChange={e => setFormData({...formData, cliente: e.target.value.toUpperCase()})} className="w-full p-4 bg-slate-50 border border-slate-200 font-bold rounded-2xl outline-none"/></div>
+                                    <div className="space-y-2"><label className="text-[11px] font-black text-slate-400 uppercase">Elaborador</label><input required value={formData.elaborador} onChange={e => setFormData({...formData, elaborador: e.target.value.toUpperCase()})} className="w-full p-4 bg-amber-50 border border-amber-200 font-black text-amber-700 rounded-2xl outline-none"/></div>
+                                    <div className="space-y-2"><label className="text-[11px] font-black text-slate-400 uppercase">Monto ($)</label><input type="number" step="0.01" required value={formData.montoCotizado} onChange={e => setFormData({...formData, montoCotizado: e.target.value})} className="w-full p-4 bg-slate-50 border border-slate-200 font-black rounded-2xl outline-none text-blue-600"/></div>
+                                    <div className="space-y-2"><label className="text-[11px] font-black text-slate-400 uppercase">Fecha Inicio</label><input type="date" required value={formData.fechaInicio} onChange={e => setFormData({...formData, fechaInicio: e.target.value})} className="w-full p-4 bg-slate-50 border border-slate-200 font-black rounded-2xl outline-none"/></div>
+                                    <div className="space-y-2"><label className="text-[11px] font-black text-slate-400 uppercase">Fecha Término</label><input type="date" required value={formData.fechaTermino} onChange={e => setFormData({...formData, fechaTermino: e.target.value})} className="w-full p-4 bg-slate-50 border border-slate-200 font-black rounded-2xl outline-none"/></div>
+                                    <div className="space-y-2"><label className="text-[11px] font-black text-slate-400 uppercase">Estatus</label><select value={formData.estatus} onChange={handleStatusChange} className="w-full p-4 bg-slate-50 border border-slate-200 font-black text-xs rounded-2xl outline-none"><option value="ASIGNADO">ASIGNADO</option><option value="EN PROCESO">EN PROCESO</option><option value="GANADO/PEDIDO">GANADO/PEDIDO</option><option value="ENTREGADA">ENTREGADA</option></select></div>
+                                    <div className="space-y-2"><label className="text-[11px] font-black text-slate-400 uppercase">Dificultad</label><select value={formData.dificultad} onChange={e => setFormData({...formData, dificultad: e.target.value})} className="w-full p-4 bg-slate-50 border border-slate-200 font-black text-xs rounded-2xl outline-none"><option value="BAJA">BAJA</option><option value="MEDIA">MEDIA</option><option value="ALTA">ALTA</option></select></div>
+                                    <div className="space-y-2"><label className="text-[11px] font-black text-slate-400 uppercase">Pedido Interno</label><input value={formData.pedidoInterno} onChange={e => setFormData({...formData, pedidoInterno: e.target.value})} className="w-full p-4 bg-amber-50 border border-amber-200 font-black text-amber-700 rounded-2xl outline-none"/></div>
+                                    <div className="md:col-span-3 flex justify-end gap-4 pt-4">
+                                        <button type="button" onClick={resetForm} className="px-10 py-4 font-black text-[10px] uppercase text-slate-400">Descartar</button>
+                                        <button type="submit" className="bg-blue-600 text-white px-12 py-4 rounded-2xl font-black text-[10px] uppercase shadow-xl flex items-center gap-2"><Save size={18}/> Guardar</button>
+                                    </div>
+                                </form>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* MODAL ESTIMACIONES */}
+                    {showEstModal && activeProj && (
+                        <div className="fixed inset-0 bg-slate-900/80 backdrop-blur-xl flex items-center justify-center p-4 z-50">
+                            <div className="bg-white rounded-[4rem] shadow-3xl w-full max-w-6xl h-[85vh] overflow-hidden flex flex-col md:flex-row animate-in slide-in-from-bottom duration-500">
+                                <div className="md:w-1/3 bg-slate-950 p-12 text-white flex flex-col justify-between">
+                                    <div>
+                                        <div className="flex justify-between items-start mb-10"><span className="bg-blue-600 px-4 py-1.5 rounded-full font-black text-[10px] tracking-widest uppercase">{activeProj.folio}</span><button onClick={() => { setShowEstModal(false); setConfirmOvercharge(false); }} className="text-slate-500 hover:text-white"><X size={32}/></button></div>
+                                        <h3 className="text-4xl font-black uppercase mb-6">{activeProj.cliente}</h3>
+                                        <div className="space-y-5">
+                                            <div className="bg-white/5 p-6 rounded-3xl border border-white/10"><p className="text-[10px] font-black text-slate-500 uppercase mb-1">Contratado</p><p className="text-2xl font-black font-mono">${Number(activeProj.montoCotizado || 0).toLocaleString()}</p></div>
+                                            <div className="bg-white/5 p-6 rounded-3xl border border-white/10"><p className="text-[10px] font-black text-slate-500 uppercase mb-1">Pendiente</p><p className={`text-2xl font-black font-mono ${getStats(activeProj.id).saldo < 0 ? 'text-red-400' : 'text-blue-400'}`}>${getStats(activeProj.id).saldo.toLocaleString()}</p></div>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div className="flex-1 p-12 overflow-y-auto bg-white">
+                                    <h4 className="text-[13px] font-black text-slate-400 uppercase tracking-[0.2em] mb-8 flex items-center gap-3"><Receipt className="text-blue-600" /> Estimaciones</h4>
+                                    <form onSubmit={handleSaveEst} className={`p-8 rounded-[2.5rem] border-2 flex flex-col gap-6 mb-10 ${confirmOvercharge ? 'bg-red-50 border-red-200' : 'bg-slate-50 border-slate-100'}`}>
+                                        <div className="grid grid-cols-12 gap-4">
+                                            <div className="col-span-2"><label className="text-[8px] font-black uppercase block mb-1">Nº</label><input readOnly value={estData.numero} className="w-full bg-white p-4 rounded-xl font-black text-center"/></div>
+                                            <div className="col-span-4"><label className="text-[8px] font-black uppercase block mb-1">Monto ($)</label><input type="number" step="0.01" required value={estData.monto} onChange={e => {setEstData({...estData, monto: e.target.value}); setConfirmOvercharge(false);}} className="w-full bg-white p-4 rounded-xl font-black text-blue-600"/></div>
+                                            <div className="col-span-3"><label className="text-[8px] font-black uppercase block mb-1">Factura</label><input required value={estData.factura} onChange={e => setEstData({ ...estData, factura: e.target.value.toUpperCase() })} className="w-full bg-white p-4 rounded-xl font-black text-xs" placeholder="FAC-123"/></div>
+                                            <div className="col-span-3 flex items-end"><button type="submit" className="w-full py-4 rounded-xl font-black text-[10px] uppercase bg-slate-900 text-white shadow-lg">{confirmOvercharge ? 'Autorizar' : 'Guardar'}</button></div>
+                                        </div>
+                                    </form>
+                                    <div className="space-y-4">
+                                        {estimaciones.filter(e => e.quoteId === activeProj.id).sort((a,b) => b.numero - a.numero).map(est => (
+                                            <div key={est.id} className="flex justify-between items-center p-6 bg-white border border-slate-100 rounded-[2rem] shadow-sm">
+                                                <div className="flex items-center gap-6">
+                                                    <div className={`w-14 h-14 rounded-2xl flex flex-col items-center justify-center font-black ${est.estatusPago === 'PAGADA' ? 'bg-emerald-50 text-emerald-600' : 'bg-slate-50 text-slate-400'}`}><span className="text-xl">#{est.numero}</span></div>
+                                                    <div><p className="text-xl font-black font-mono text-slate-900">${Number(est.monto).toLocaleString()}</p></div>
+                                                </div>
+                                                <div className="flex items-center gap-4">
+                                                    <button onClick={() => handleUpdateEstStatus(est)} className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase transition-all border-2 ${est.estatusPago === 'PAGADA' ? 'bg-emerald-500 border-emerald-500 text-white shadow-lg' : 'bg-white border-slate-200 text-slate-400'}`}>{est.estatusPago}</button>
+                                                    <button onClick={() => handleDeleteEst(est.id)} className="p-2 text-slate-200 hover:text-red-500"><Trash2 size={18}/></button>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        }
+
+        const root = createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
